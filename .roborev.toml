@@ -1,0 +1,29 @@
+# roborev review configuration. `review_guidelines` is embedded into every
+# review prompt; use it to encode deliberate house decisions so the reviewer
+# stops re-flagging them.
+
+# Review with the pi agent via the Vercel AI Gateway (the package overrides the
+# model per attempt from the code-review vault's GATEWAY_MODELS).
+agent = "pi"
+model = "vercel/deepseek/deepseek-v4.1-flash-1017"
+
+review_guidelines = """
+- `pixi.lock` is committed on purpose and `pixi install --locked` in CI proves
+  it matches `pixi.toml`; do not suggest ignoring or regenerating it loosely.
+
+- Mojo is pinned to an exact version (`==`) on purpose; do not suggest
+  loosening the pin or floating the toolchain.
+
+- RWX installers (pixi) are version-pinned on purpose so a tampered or
+  drifting download fails closed; do not suggest unpinned or `latest` installs.
+
+- `.pixi/` is build output and is gitignored; do not review it.
+
+- Tests follow the tui-landscape spec rule: every requirement ID (TERM-, STY-,
+  RT-, CMP-, FORM-, LOG-, CLI-, TONE-, COB-, FLG-) appears in the name or
+  docstring of a test that checks it. Flag any new requirement-touched code
+  without such a test.
+
+- Golden tests compare bytes exactly against committed goldens; missing
+  goldens are listed in the PR, never faked.
+"""
