@@ -1,0 +1,80 @@
+# CI for elviskahoro/mojo-just-bash: install the pinned toolchain, run the suite.
+#   rwx run .rwx/ci.yml --wait --fail-fast
+# Layout mirrors the sibling packages (mojo-imessage/.rwx/ci.yml); the
+# scaffold helper (scripts/scaffold-mojo/) has no ci template, so this file
+# is maintained by hand to match sandbox.yml / mojo-check.yml here.
+on:
+  github:
+    push:
+      init:
+        pr-number: ""
+        commit-sha: ${{ event.git.sha }}
+      if: ${{ event.git.branch == 'main' }}
+    pull_request:
+      init:
+        pr-number: ${{ event.github.pull_request.number }}
+        commit-sha: ${{ event.git.sha }}
+  cli:
+    init:
+      pr-number: ""
+      commit-sha: ${{ event.git.sha }}
+  # Refresh tool caches (48h TTL) on main so PR runs always read warm ones.
+  cache-rebuild:
+    target: [pixi-install]
+    init:
+      pr-number: ""
+      commit-sha: ${{ event.git.sha }}
+
+# Tool caches are writable only from runs the vault is unlocked for (main only).
+tool-cache:
+  vault: mojo-monorepo-main
+
+concurrency-pools:
+  - id: elviskahoro/mojo-just-bash:ci-pr-${{ init.pr-number }}
+    if: ${{ init.pr-number != '' }}
+    capacity: 1
+    on-overflow: cancel-running
+
+base:
+  image: ubuntu:26.04
+  config: rwx/base 1.2.2
+
+tasks:
+  - key: code
+    call: git/clone 2.5.0
+    with:
+      repository: https://github.com/elviskahoro/mojo-just-bash.git
+      ref: ${{ init.commit-sha }}
+      github-token: ${{ github.token }}
+  - key: pixi
+    tool-cache: mojo-just-bash-ci-pixi
+    run: |
+      # SEC-091: pinned pixi release tarball, SHA-256 verified (fails closed); no
+      # unauthenticated install script. Update: gh api repos/prefix-dev/pixi/releases/tags/vX
+      #   --jq '.assets[]|select(.name|test("linux-musl"))|.digest'
+      case "$(uname -m)" in
+        x86_64) pa=x86_64; ph=6d2a576bde0a7b26533a068fec0aea6e4ee21c36668efc1dc73fce90110906ae ;;
+        aarch64) pa=aarch64; ph=0957b6352d077bb3ffcce913f90b1e6cfbc6b98888a45d59ee2910e8c4811110 ;;
+      esac
+      curl -fsSL --retry 3 -o /tmp/pixi.tgz "https://github.com/prefix-dev/pixi/releases/download/v0.84.2/pixi-$pa-unknown-linux-musl.tar.gz"
+      echo "$ph  /tmp/pixi.tgz" | sha256sum -c -
+      mkdir -p "$HOME/.pixi/bin"
+      tar xzf /tmp/pixi.tgz -C "$HOME/.pixi/bin" pixi
+      echo "$HOME/.pixi/bin" >> "$RWX_ENV/PATH"
+  - key: build-tools
+    tool-cache: mojo-just-bash-ci-build-tools
+    run: |
+      sudo apt-get update -qq
+      sudo apt-get install -y -qq build-essential git unzip
+  # Only pixi.toml and pixi.lock feed the cache key, so source-only changes
+  # hit the warm cache.
+  - key: pixi-install
+    use: [code, pixi]
+    filter: [pixi.toml, pixi.lock]
+    tool-cache: mojo-just-bash-ci-pixi-install
+    run: pixi install --locked
+  - key: test
+    tool-cache: mojo-just-bash-ci-test
+    use: [code, pixi, build-tools, pixi-install]
+    timeout: 25m
+    run: pixi run test
