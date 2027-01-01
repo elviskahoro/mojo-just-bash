@@ -9,7 +9,7 @@ mountable backends from upstream are on the parity roadmap.
 from .util import StrMap, slice_str, sort_strings, starts_with
 
 
-fn normalize_path(cwd: String, path: String) -> String:
+def normalize_path(cwd: String, path: String) -> String:
     """Resolve `path` against `cwd` into a normalized absolute path."""
     var joined = path
     if not starts_with(path, "/"):
@@ -48,7 +48,7 @@ fn normalize_path(cwd: String, path: String) -> String:
     return out^
 
 
-fn parent_path(path: String) -> String:
+def parent_path(path: String) -> String:
     var b = path.as_bytes()
     var i = len(b) - 1
     while i > 0 and b[i] != 47:
@@ -58,7 +58,7 @@ fn parent_path(path: String) -> String:
     return slice_str(path, 0, i)
 
 
-fn base_name(path: String) -> String:
+def base_name(path: String) -> String:
     var b = path.as_bytes()
     var i = len(b) - 1
     while i >= 0 and b[i] != 47:
@@ -230,7 +230,7 @@ struct InMemoryFs(Copyable, Movable):
         return True
 
 
-fn contains_slash(s: String) -> Bool:
+def contains_slash(s: String) -> Bool:
     var b = s.as_bytes()
     for i in range(len(b)):
         if b[i] == 47:

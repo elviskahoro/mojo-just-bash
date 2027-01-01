@@ -11,8 +11,8 @@ struct ExecResult(Copyable, Movable):
 
     def __init__(
         out self,
-        stdout: String = String(),
-        stderr: String = String(),
+        var stdout: String = String(),
+        var stderr: String = String(),
         exit_code: Int = 0,
     ):
         self.stdout = stdout^
@@ -20,11 +20,11 @@ struct ExecResult(Copyable, Movable):
         self.exit_code = exit_code
 
 
-fn ok(stdout: String) -> ExecResult:
+def ok(var stdout: String) -> ExecResult:
     return ExecResult(stdout^, String(), 0)
 
 
-fn err(stderr: String, exit_code: Int = 1) -> ExecResult:
+def err(var stderr: String, exit_code: Int = 1) -> ExecResult:
     return ExecResult(String(), stderr^, exit_code)
 
 
@@ -42,6 +42,8 @@ struct ShellState(Copyable, Movable):
     var pipefail: Bool
     var nounset: Bool
     var exiting: Bool
+    var xtrace: Bool
+    var expand_error: String
 
     def __init__(out self, cwd: String = "/home/user"):
         self.fs = InMemoryFs()
@@ -66,3 +68,5 @@ struct ShellState(Copyable, Movable):
         self.pipefail = False
         self.nounset = False
         self.exiting = False
+        self.xtrace = False
+        self.expand_error = String()

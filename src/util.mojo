@@ -7,15 +7,15 @@ linear search keeps semantics obvious.
 """
 
 
-fn byte_at(s: String, i: Int) -> UInt8:
+def byte_at(s: String, i: Int) -> UInt8:
     return s.as_bytes()[i]
 
 
-fn chr_of(b: UInt8) -> String:
+def chr_of(b: UInt8) -> String:
     return String(unsafe_from_utf8=[b])
 
 
-fn slice_str(s: String, a: Int, b: Int) -> String:
+def slice_str(s: String, var a: Int, var b: Int) -> String:
     if a < 0:
         a = 0
     var n = s.byte_length()
@@ -26,33 +26,33 @@ fn slice_str(s: String, a: Int, b: Int) -> String:
     return String(unsafe_from_utf8=s.as_bytes()[a:b])
 
 
-fn is_digit_byte(c: UInt8) -> Bool:
+def is_digit_byte(c: UInt8) -> Bool:
     return c >= 48 and c <= 57
 
 
-fn is_alpha_byte(c: UInt8) -> Bool:
+def is_alpha_byte(c: UInt8) -> Bool:
     return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
 
 
-fn is_name_start(c: UInt8) -> Bool:
+def is_name_start(c: UInt8) -> Bool:
     return is_alpha_byte(c) or c == 95
 
 
-fn is_name_char(c: UInt8) -> Bool:
+def is_name_char(c: UInt8) -> Bool:
     return is_alpha_byte(c) or is_digit_byte(c) or c == 95
 
 
-fn is_space_byte(c: UInt8) -> Bool:
+def is_space_byte(c: UInt8) -> Bool:
     return c == 32 or c == 9 or c == 10 or c == 13
 
 
-fn lower_byte(c: UInt8) -> UInt8:
+def lower_byte(c: UInt8) -> UInt8:
     if c >= 65 and c <= 90:
         return c + 32
     return c
 
 
-fn lower_str(s: String) -> String:
+def lower_str(s: String) -> String:
     var out = List[UInt8]()
     var b = s.as_bytes()
     for i in range(len(b)):
@@ -60,7 +60,7 @@ fn lower_str(s: String) -> String:
     return String(unsafe_from_utf8=out)
 
 
-fn str_cmp(a: String, b: String) -> Int:
+def str_cmp(a: String, b: String) -> Int:
     var ab = a.as_bytes()
     var bb = b.as_bytes()
     var n = len(ab) if len(ab) < len(bb) else len(bb)
@@ -70,20 +70,20 @@ fn str_cmp(a: String, b: String) -> Int:
     return len(ab) - len(bb)
 
 
-fn starts_with(s: String, prefix: String) -> Bool:
+def starts_with(s: String, prefix: String) -> Bool:
     if prefix.byte_length() > s.byte_length():
         return False
     return slice_str(s, 0, prefix.byte_length()) == prefix
 
 
-fn ends_with(s: String, suffix: String) -> Bool:
+def ends_with(s: String, suffix: String) -> Bool:
     if suffix.byte_length() > s.byte_length():
         return False
     var n = s.byte_length()
     return slice_str(s, n - suffix.byte_length(), n) == suffix
 
 
-fn contains_str(haystack: String, needle: String) -> Bool:
+def contains_str(haystack: String, needle: String) -> Bool:
     var hn = haystack.byte_length()
     var nn = needle.byte_length()
     if nn == 0:
@@ -98,7 +98,7 @@ fn contains_str(haystack: String, needle: String) -> Bool:
     return False
 
 
-fn trim(s: String) -> String:
+def trim(s: String) -> String:
     var b = s.as_bytes()
     var lo = 0
     var hi = len(b)
@@ -109,7 +109,7 @@ fn trim(s: String) -> String:
     return slice_str(s, lo, hi)
 
 
-fn split_lines(s: String) -> List[String]:
+def split_lines(s: String) -> List[String]:
     """Split on \\n. A trailing newline does not produce a final empty line."""
     var out = List[String]()
     var b = s.as_bytes()
@@ -125,7 +125,7 @@ fn split_lines(s: String) -> List[String]:
     return out^
 
 
-fn join_lines(lines: List[String]) -> String:
+def join_lines(lines: List[String]) -> String:
     var out = String()
     for i in range(len(lines)):
         out += lines[i]
@@ -133,7 +133,7 @@ fn join_lines(lines: List[String]) -> String:
     return out^
 
 
-fn fields(s: String) -> List[String]:
+def fields(s: String) -> List[String]:
     """Split on runs of whitespace, dropping empty pieces."""
     var out = List[String]()
     var b = s.as_bytes()
@@ -150,7 +150,7 @@ fn fields(s: String) -> List[String]:
     return out^
 
 
-fn try_parse_int(s: String) -> Tuple[Bool, Int]:
+def try_parse_int(s: String) -> Tuple[Bool, Int]:
     var t = trim(s)
     if t.byte_length() == 0:
         return (False, 0)
@@ -171,14 +171,14 @@ fn try_parse_int(s: String) -> Tuple[Bool, Int]:
     return (True, -v if neg else v)
 
 
-fn parse_int_or(s: String, default: Int) -> Int:
+def parse_int_or(s: String, default: Int) -> Int:
     var r = try_parse_int(s)
     if r[0]:
         return r[1]
     return default
 
 
-fn sort_strings(mut xs: List[String]):
+def sort_strings(mut xs: List[String]):
     """Insertion sort (lists here are small: dir entries, shell lines)."""
     for i in range(1, len(xs)):
         var j = i
@@ -189,7 +189,7 @@ fn sort_strings(mut xs: List[String]):
             j -= 1
 
 
-fn reverse_strings(mut xs: List[String]):
+def reverse_strings(mut xs: List[String]):
     var lo = 0
     var hi = len(xs) - 1
     while lo < hi:
@@ -244,7 +244,7 @@ struct StrMap(Copyable, Movable):
         self.vals = nvals^
 
 
-fn glob_match(pattern: String, text: String) -> Bool:
+def glob_match(pattern: String, text: String) -> Bool:
     """Match `*`/`?` globs (no character classes) with star backtracking."""
     var p = pattern.as_bytes()
     var t = text.as_bytes()
@@ -279,7 +279,7 @@ struct ArithParser(Copyable, Movable):
 
     def __init__(out self, expr: String, env: StrMap):
         self.src = expr
-        self.env = env^
+        self.env = env.copy()
         var bs = List[UInt8]()
         var raw = expr.as_bytes()
         for i in range(len(raw)):
@@ -293,7 +293,9 @@ struct ArithParser(Copyable, Movable):
         return 0
 
     def skip_ws(mut self):
-        while self.pos < len(self.b) and (self.b[self.pos] == 32 or self.b[self.pos] == 9):
+        while self.pos < len(self.b) and (
+            self.b[self.pos] == 32 or self.b[self.pos] == 9
+        ):
             self.pos += 1
 
     def parse_expr(mut self) -> Int:
@@ -301,13 +303,29 @@ struct ArithParser(Copyable, Movable):
         while True:
             self.skip_ws()
             var op = String()
-            if self.pos + 1 < len(self.b) and self.b[self.pos] == 61 and self.b[self.pos + 1] == 61:
+            if (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 61
+                and self.b[self.pos + 1] == 61
+            ):
                 op = "=="
-            elif self.pos + 1 < len(self.b) and self.b[self.pos] == 33 and self.b[self.pos + 1] == 61:
+            elif (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 33
+                and self.b[self.pos + 1] == 61
+            ):
                 op = "!="
-            elif self.pos + 1 < len(self.b) and self.b[self.pos] == 60 and self.b[self.pos + 1] == 61:
+            elif (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 60
+                and self.b[self.pos + 1] == 61
+            ):
                 op = "<="
-            elif self.pos + 1 < len(self.b) and self.b[self.pos] == 62 and self.b[self.pos + 1] == 61:
+            elif (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 62
+                and self.b[self.pos + 1] == 61
+            ):
                 op = ">="
             elif self.peek() == 60:
                 op = "<"
@@ -414,6 +432,6 @@ struct ArithParser(Copyable, Movable):
         return 0
 
 
-fn eval_arith(expr: String, env: StrMap) -> Int:
-    var p = ArithParser(expr, env^)
+def eval_arith(expr: String, env: StrMap) -> Int:
+    var p = ArithParser(expr, env)
     return p.parse_expr()

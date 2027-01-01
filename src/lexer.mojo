@@ -4,9 +4,7 @@ Words keep their raw spelling (quotes, backslash escapes, `$(...)` bodies)
 in `Token.text`; expansion happens at execution time in the interpreter,
 mirroring how bash defers it. Operators recognized outside quotes:
 `|` `||` `&&` `;` newline `>` `>>` `<` `>&` `&>` plus fd-prefixed forms
-like `2>`. `$(...)` bodies (nesting-aware) stay inside the current word.
-Known v1 simplification: quotes inside a `$(...)` body are not tracked, so
-a quoted `)` there ends the substitution early.
+like `2>`. `$(...)` bodies (nesting- and quote-aware) stay inside the current word.
 """
 
 from .util import chr_of, is_digit_byte, slice_str
@@ -28,13 +26,13 @@ struct Token(Copyable, Movable):
     var text: String
 
 
-fn _flush(mut out: List[Token], mut word: List[UInt8], active: Bool):
+def _flush(mut out: List[Token], mut word: List[UInt8], active: Bool):
     if active and len(word) > 0 or active:
         out.append(Token(TokenKind.WORD, String(unsafe_from_utf8=word)))
     word = List[UInt8]()
 
 
-fn tokenize(src: String) -> List[Token]:
+def tokenize(src: String) -> List[Token]:
     var out = List[Token]()
     var b = src.as_bytes()
     var n = len(b)
@@ -44,14 +42,37 @@ fn tokenize(src: String) -> List[Token]:
     var in_sq = False
     var in_dq = False
     var depth = 0
+    var sub_sq = False
+    var sub_dq = False
     while i < n:
         var c = b[i]
         if depth > 0:
             word.append(c)
-            if c == 40:
+            if sub_sq:
+                if c == 39:
+                    sub_sq = False
+            elif sub_dq:
+                if c == 92 and i + 1 < n:
+                    word.append(b[i + 1])
+                    i += 2
+                    continue
+                if c == 34:
+                    sub_dq = False
+            elif c == 39:
+                sub_sq = True
+            elif c == 34:
+                sub_dq = True
+            elif c == 92 and i + 1 < n:
+                word.append(b[i + 1])
+                i += 2
+                continue
+            elif c == 40:
                 depth += 1
             elif c == 41:
                 depth -= 1
+                if depth == 0:
+                    sub_sq = False
+                    sub_dq = False
             i += 1
             continue
         if in_sq:

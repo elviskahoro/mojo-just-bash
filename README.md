@@ -1,0 +1,49 @@
+# mojo-just-bash
+
+Pure-Mojo port of [just-bash-py](https://github.com/dbreunig/just-bash-py)
+(itself a port of Vercel's [just-bash](https://github.com/vercel-labs/just-bash)):
+a sandboxed bash emulation for agents, running against an in-memory virtual
+filesystem. No subprocesses, no real filesystem access.
+
+## Usage
+
+```mojo
+from just_bash.interpreter import exec_script
+from just_bash.types import ShellState
+
+var state = ShellState()
+_ = exec_script(state, "echo hello > greeting.txt")
+var result = exec_script(state, "cat greeting.txt | tr a-z A-Z")
+print(result.stdout)  # HELLO
+print(result.exit_code)
+```
+
+State (`ShellState`) persists across calls: env vars, cwd, aliases, flags
+(`errexit`/`nounset`/`pipefail` via `set`), and the virtual FS.
+
+## Scope (v1)
+
+- Expansion: `$VAR`, `${VAR:-def}` / `:=` / `:+` / `:?` / `#` / `%` / `##` /
+  `%%`, `$?` and other specials, single/double quotes, backslash, tilde,
+  `$(...)` (quote-aware, subshell copy), `$((...))`, word splitting, glob.
+- Execution: pipelines, `&&`/`||`, `;`, `!`, redirections
+  (`> >> < 2> 2>> >& &>`, dup `2>&1`/`1>&2`), `pipefail`, `errexit`,
+  `nounset`, assignment prefixes, exit codes (127 unknown command,
+  2 syntax error).
+- Builtins: `echo cd pwd export unset alias unalias test [ true false : exit
+  set eval printf`.
+- Commands: `ls cat mkdir rm cp mv touch find head tail grep sed awk sort
+  uniq wc tr cut` — common flags; unsupported flags fail loudly (exit 2).
+
+Out of scope for now: control flow (`if`/`for`/`while`, functions,
+subshells — they surface as `command not found`), heredocs, arrays, and
+the overlay/read-write FS backends from upstream (`MountableFs` with
+in-memory mounts is included).
+
+## Tests
+
+```bash
+pixi run test   # each tests/test_*.mojo is a standalone program
+```
+
+Per repo rules, tests run in the RWX sandbox, never locally.

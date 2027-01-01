@@ -60,7 +60,7 @@ struct Script(Copyable, Movable):
         self.error = String()
 
 
-fn is_assignment(raw: String) -> Bool:
+def is_assignment(raw: String) -> Bool:
     var b = raw.as_bytes()
     if len(b) == 0 or not is_name_start(b[0]):
         return False
@@ -79,7 +79,7 @@ struct Parser(Copyable, Movable):
     var pos: Int
     var error: String
 
-    def __init__(out self, toks: List[Token]):
+    def __init__(out self, var toks: List[Token]):
         self.toks = toks^
         self.pos = 0
         self.error = String()
@@ -95,7 +95,7 @@ struct Parser(Copyable, Movable):
         return String()
 
     def bump(mut self) -> Token:
-        var t = self.toks[self.pos]
+        var t = self.toks[self.pos].copy()
         self.pos += 1
         return t^
 
@@ -120,7 +120,9 @@ struct Parser(Copyable, Movable):
                 var optext = self.bump().text
                 var red = _parse_redirect(optext)
                 if self.peek_kind() != TokenKind.WORD:
-                    self.error = "syntax error near unexpected token (missing redirect target)"
+                    self.error = (
+                        "syntax error near unexpected token (missing redirect target)"
+                    )
                     return cmd^
                 red.target = self.bump().text
                 cmd.redirects.append(red^)
@@ -155,7 +157,9 @@ struct Parser(Copyable, Movable):
             var op = self.bump().text
             self.skip_semis()
             if self.at_end():
-                self.error = "syntax error near unexpected token (dangling '" + op + "')"
+                self.error = (
+                    "syntax error near unexpected token (dangling '" + op + "')"
+                )
                 break
             item.ops.append(op)
             var nxt = self.parse_pipeline()
@@ -175,7 +179,7 @@ struct Parser(Copyable, Movable):
         return script^
 
 
-fn _parse_redirect(optext: String) -> Redirect:
+def _parse_redirect(optext: String) -> Redirect:
     """Lexer redirect text like `>`, `2>>`, `>&`, `&>` -> (fd, op)."""
     if optext == "&>":
         return Redirect(-1, String("&>"), String())
@@ -192,6 +196,6 @@ fn _parse_redirect(optext: String) -> Redirect:
     return Redirect(fd, rest, String())
 
 
-fn parse_script(toks: List[Token]) -> Script:
+def parse_script(var toks: List[Token]) -> Script:
     var p = Parser(toks^)
     return p.parse_script()
