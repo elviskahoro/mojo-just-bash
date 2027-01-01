@@ -21,7 +21,7 @@ are not yet parsed (they surface as `command not found` at runtime).
 """
 
 from .lexer import Token, TokenKind
-from .util import is_name_char, is_name_start, parse_int_or, slice_str
+from .util import chr_of, is_name_char, is_name_start, parse_int_or, slice_str
 
 
 @fieldwise_init
@@ -47,6 +47,10 @@ struct SimpleCommand(Copyable, Movable):
     var var_name: String
     var iter_words: List[String]
     var has_in: Bool
+    # case payload: patterns joined by \x01, parallel bodies/terminators.
+    var case_patterns: List[String]
+    var case_bodies: List[Script]
+    var case_terms: List[String]
 
     def __init__(out self):
         self.assigns = List[String]()
@@ -59,6 +63,9 @@ struct SimpleCommand(Copyable, Movable):
         self.var_name = String()
         self.iter_words = List[String]()
         self.has_in = False
+        self.case_patterns = List[String]()
+        self.case_bodies = List[Script]()
+        self.case_terms = List[String]()
 
 
 struct Pipeline(Copyable, Movable):
@@ -171,6 +178,8 @@ struct Parser(Copyable, Movable):
         self.skip_semis()
         while not self.at_end():
             if self.peek_kind() == TokenKind.RPAREN:
+                break
+            if self.peek_kind() == TokenKind.DSLASH:
                 break
             if self.peek_kind() == TokenKind.WORD:
                 var w = self.peek_text()
@@ -286,6 +295,61 @@ struct Parser(Copyable, Movable):
             cmd.body = _wrap_command(body_cmd^)
         return cmd^
 
+    def parse_case(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "case"
+        _ = self.bump()  # case
+        if self.peek_kind() == TokenKind.WORD:
+            cmd.var_name = self.bump().text
+        else:
+            self.error = (
+                "syntax error near unexpected token (expected word after 'case')"
+            )
+            return cmd^
+        self.skip_semis()
+        _ = self.expect_word("in")
+        while True:
+            self.skip_semis()
+            if self.at_word("esac"):
+                _ = self.bump()
+                break
+            if self.at_end():
+                self.error = "syntax error near unexpected token (expected 'esac')"
+                break
+            if self.peek_kind() == TokenKind.LPAREN:
+                _ = self.bump()
+            var pat = String()
+            var first_pat = True
+            while True:
+                var pk = self.peek_kind()
+                if pk == TokenKind.WORD:
+                    if not first_pat:
+                        pat += chr_of(1)
+                    first_pat = False
+                    pat += self.bump().text
+                elif pk == TokenKind.PIPE:
+                    _ = self.bump()
+                elif pk == TokenKind.RPAREN:
+                    _ = self.bump()
+                    break
+                else:
+                    self.error = (
+                        "syntax error near unexpected token (expected case pattern)"
+                    )
+                    break
+            if self.error.byte_length() > 0:
+                break
+            var body = self.parse_list(_stop1("esac"))
+            var term = String(";;")
+            if self.peek_kind() == TokenKind.DSLASH:
+                term = self.bump().text
+            cmd.case_patterns.append(pat)
+            cmd.case_bodies.append(body^)
+            cmd.case_terms.append(term)
+            if self.error.byte_length() > 0:
+                break
+        return cmd^
+
     def parse_simple(mut self) -> SimpleCommand:
         # Compound commands and function definitions at command position.
         var compound_cmd = SimpleCommand()
@@ -300,6 +364,8 @@ struct Parser(Copyable, Movable):
             compound_cmd = self.parse_while(False)
         elif self.at_word("until"):
             compound_cmd = self.parse_while(True)
+        elif self.at_word("case"):
+            compound_cmd = self.parse_case()
         elif self.at_word("{"):
             compound_cmd = self.parse_group()
         elif self.peek_kind() == TokenKind.WORD and (

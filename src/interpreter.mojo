@@ -1277,6 +1277,19 @@ def _apply_output_redirects(
     return ExecResult(stdout_final, stderr_final, result.exit_code)
 
 
+def _split_chars(s: String, delim: UInt8) -> List[String]:
+    var out = List[String]()
+    var cur = String()
+    for ch in s.as_bytes():
+        if ch == delim:
+            out.append(cur)
+            cur = String()
+        else:
+            cur += chr_of(ch)
+    out.append(cur)
+    return out^
+
+
 def _fields_of(s: String) -> List[String]:
     var out = List[String]()
     var cur = String()
@@ -1523,6 +1536,46 @@ def _exec_compound(
         return ExecResult(sr.stdout, sr.stderr, sub_code)
     if cmd.compound == "group":
         return _exec_script_obj(state, cmd.body)
+    if cmd.compound == "case":
+        var word_val = expand_word_nosplit(state, cmd.var_name)
+        if _expand_error_result(state):
+            return _fail_expand(state)
+        var cout = String()
+        var cerr = String()
+        var ccode = 0
+        var fallthrough = False
+        for idx in range(len(cmd.case_patterns)):
+            var matched = fallthrough
+            fallthrough = False
+            if not matched:
+                for alt in _split_chars(cmd.case_patterns[idx], 1):
+                    var pat = expand_word_nosplit(state, alt)
+                    if _expand_error_result(state):
+                        return _fail_expand(state)
+                    if _glob_match_ext(pat, word_val):
+                        matched = True
+            if matched:
+                var br3 = _exec_script_obj(state, cmd.case_bodies[idx].copy())
+                cout += br3.stdout
+                cerr += br3.stderr
+                ccode = br3.exit_code
+                if (
+                    state.returning
+                    or state.exiting
+                    or state.break_levels > 0
+                    or state.continue_levels > 0
+                ):
+                    break
+                var term = cmd.case_terms[idx]
+                if term == ";;":
+                    break
+                if term == ";&":
+                    fallthrough = True
+                    continue
+                if term == ";;&":
+                    continue
+                break
+        return ExecResult(cout, cerr, ccode)
     if cmd.compound == "funcdef":
         var existing = _find_func(state, cmd.var_name)
         if existing >= 0:

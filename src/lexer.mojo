@@ -23,6 +23,7 @@ struct TokenKind:
     comptime LPAREN = 7
     comptime RPAREN = 8
     comptime HEREDOC = 9
+    comptime DSLASH = 10
 
 
 @fieldwise_init
@@ -267,6 +268,18 @@ def tokenize(src: String) -> List[Token]:
                     i += 1
                 continue
             if c == 59:
+                if i + 1 < n and b[i + 1] == 59:
+                    if i + 2 < n and b[i + 2] == 38:
+                        out.append(Token(TokenKind.DSLASH, String(";;&")))
+                        i += 3
+                    else:
+                        out.append(Token(TokenKind.DSLASH, String(";;")))
+                        i += 2
+                    continue
+                if i + 1 < n and b[i + 1] == 38:
+                    out.append(Token(TokenKind.DSLASH, String(";&")))
+                    i += 2
+                    continue
                 out.append(Token(TokenKind.SEMI, String(";")))
                 i += 1
                 continue
