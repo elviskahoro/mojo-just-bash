@@ -1,14 +1,23 @@
 """Parser: tokens -> Script AST.
 
-Grammar (v1 subset of bash):
+Grammar (v1 subset of bash, mirroring just-bash-py):
   script   := and_or ((';'|newline) and_or)*
   and_or   := pipeline (('&&'|'||') pipeline)*
-  pipeline := ['!'] simple ('|' simple)*
+  pipeline := ['!'] command ('|' command)*
+  command  := simple | compound
   simple   := (assignment | word | redirect)*
+  compound := if_clause | for_clause | while_clause | '{' list '}'
+            | '(' list ')' | funcdef
+  if_clause := 'if' list 'then' list ('elif' list 'then' list)*
+               ('else' list)? 'fi'
+  for_clause := 'for' NAME ('in' word*)? (';'|newline) 'do' list 'done'
+  while_clause := ('while'|'until') list 'do' list 'done'
+  funcdef  := NAME '(' ')' compound
+            | 'function' NAME ('(' ')')? compound
 
-Control-flow constructs (if/for/while/functions/subshells) are tokenized as
-plain words for now and surface as `command not found` at runtime; they are
-on the parity roadmap.
+Keywords are WORD tokens recognized at command position. `elif` chains
+nest as an `if` in the else body. Case statements and C-style for loops
+are not yet parsed (they surface as `command not found` at runtime).
 """
 
 from .lexer import Token, TokenKind
@@ -26,11 +35,28 @@ struct SimpleCommand(Copyable, Movable):
     var assigns: List[String]
     var argv: List[String]
     var redirects: List[Redirect]
+    # Compound payload (compound == "" for simple commands):
+    # if: cond + body + else_body; for: var_name + iter_words + has_in + body;
+    # while/until: cond + body; group/subshell/funcdef: body (+ var_name).
+    var compound: String
+    var body: Script
+    var else_body: Script
+    var cond: Script
+    var var_name: String
+    var iter_words: List[String]
+    var has_in: Bool
 
     def __init__(out self):
         self.assigns = List[String]()
         self.argv = List[String]()
         self.redirects = List[Redirect]()
+        self.compound = String()
+        self.body = Script()
+        self.else_body = Script()
+        self.cond = Script()
+        self.var_name = String()
+        self.iter_words = List[String]()
+        self.has_in = False
 
 
 struct Pipeline(Copyable, Movable):
@@ -106,7 +132,180 @@ struct Parser(Copyable, Movable):
     def at_end(self) -> Bool:
         return self.pos >= len(self.toks)
 
+    def at_word(self, w: String) -> Bool:
+        return self.peek_kind() == TokenKind.WORD and self.peek_text() == w
+
+    def kind_at(self, off: Int) -> Int:
+        if self.pos + off < len(self.toks):
+            return self.toks[self.pos + off].kind
+        return -1
+
+    def expect_word(mut self, w: String) -> Bool:
+        if self.at_word(w):
+            _ = self.bump()
+            return True
+        self.error = "syntax error near unexpected token (expected '" + w + "')"
+        return False
+
+    def collect_redirects(mut self, mut cmd: SimpleCommand):
+        while self.peek_kind() == TokenKind.REDIR:
+            var optext = self.bump().text
+            var red = _parse_redirect(optext)
+            if self.peek_kind() != TokenKind.WORD:
+                self.error = (
+                    "syntax error near unexpected token (missing redirect target)"
+                )
+                return
+            red.target = self.bump().text
+            cmd.redirects.append(red^)
+
+    def parse_list(mut self, stops: List[String]) -> Script:
+        var script = Script()
+        self.skip_semis()
+        while not self.at_end():
+            if self.peek_kind() == TokenKind.RPAREN:
+                break
+            if self.peek_kind() == TokenKind.WORD:
+                var w = self.peek_text()
+                var stop = False
+                for s in stops:
+                    if s == w:
+                        stop = True
+                if stop:
+                    break
+            var item = self.parse_and_or()
+            script.items.append(item^)
+            if self.error.byte_length() > 0:
+                break
+            self.skip_semis()
+        script.error = self.error
+        return script^
+
+    def parse_if(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "if"
+        _ = self.bump()  # if / elif
+        cmd.cond = self.parse_list(_stop1("then"))^
+        if self.error.byte_length() > 0:
+            return cmd^
+        _ = self.expect_word("then")
+        cmd.body = self.parse_list(_stop3("elif", "else", "fi"))^
+        self.skip_semis()
+        if self.at_word("elif"):
+            var nested = self.parse_if()
+            var wrapped = _wrap_command(nested^)
+            cmd.else_body = wrapped^
+            return cmd^
+        if self.at_word("else"):
+            _ = self.bump()
+            cmd.else_body = self.parse_list(_stop1("fi"))^
+            self.skip_semis()
+        _ = self.expect_word("fi")
+        return cmd^
+
+    def parse_for(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "for"
+        _ = self.bump()  # for
+        if self.peek_kind() == TokenKind.WORD:
+            cmd.var_name = self.bump().text
+        else:
+            self.error = "syntax error near unexpected token (expected loop variable)"
+            return cmd^
+        if self.at_word("in"):
+            _ = self.bump()
+            cmd.has_in = True
+            while self.peek_kind() == TokenKind.WORD:
+                cmd.iter_words.append(self.bump().text)
+        self.skip_semis()
+        _ = self.expect_word("do")
+        cmd.body = self.parse_list(_stop1("done"))^
+        self.skip_semis()
+        _ = self.expect_word("done")
+        return cmd^
+
+    def parse_while(mut self, until_: Bool) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "until" if until_ else "while"
+        _ = self.bump()
+        cmd.cond = self.parse_list(_stop1("do"))^
+        _ = self.expect_word("do")
+        cmd.body = self.parse_list(_stop1("done"))^
+        self.skip_semis()
+        _ = self.expect_word("done")
+        return cmd^
+
+    def parse_group(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "group"
+        _ = self.bump()  # {
+        cmd.body = self.parse_list(_stop1("}"))^
+        self.skip_semis()
+        _ = self.expect_word("}")
+        return cmd^
+
+    def parse_subshell(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "subshell"
+        _ = self.bump()  # (
+        cmd.body = self.parse_list(List[String]())^
+        self.skip_semis()
+        if self.peek_kind() == TokenKind.RPAREN:
+            _ = self.bump()
+        else:
+            self.error = "syntax error near unexpected token (expected ')')"
+        return cmd^
+
+    def parse_funcdef(mut self) -> SimpleCommand:
+        var cmd = SimpleCommand()
+        cmd.compound = "funcdef"
+        if self.at_word("function"):
+            _ = self.bump()
+            if self.peek_kind() == TokenKind.WORD:
+                cmd.var_name = self.bump().text
+            if self.peek_kind() == TokenKind.LPAREN:
+                _ = self.bump()
+                if self.peek_kind() == TokenKind.RPAREN:
+                    _ = self.bump()
+        else:
+            cmd.var_name = self.bump().text
+            _ = self.bump()  # (
+            _ = self.bump()  # )
+        self.skip_semis()
+        var body_cmd = self.parse_simple()
+        if body_cmd.compound == "group" or body_cmd.compound == "subshell":
+            cmd.body = body_cmd.body.copy()
+        else:
+            cmd.body = _wrap_command(body_cmd^)
+        return cmd^
+
     def parse_simple(mut self) -> SimpleCommand:
+        # Compound commands and function definitions at command position.
+        var compound_cmd = SimpleCommand()
+        var is_compound = True
+        if self.peek_kind() == TokenKind.LPAREN:
+            compound_cmd = self.parse_subshell()
+        elif self.at_word("if") or self.at_word("elif"):
+            compound_cmd = self.parse_if()
+        elif self.at_word("for"):
+            compound_cmd = self.parse_for()
+        elif self.at_word("while"):
+            compound_cmd = self.parse_while(False)
+        elif self.at_word("until"):
+            compound_cmd = self.parse_while(True)
+        elif self.at_word("{"):
+            compound_cmd = self.parse_group()
+        elif self.peek_kind() == TokenKind.WORD and (
+            self.kind_at(1) == TokenKind.LPAREN and self.kind_at(2) == TokenKind.RPAREN
+        ):
+            compound_cmd = self.parse_funcdef()
+        elif self.at_word("function"):
+            compound_cmd = self.parse_funcdef()
+        else:
+            is_compound = False
+        if is_compound:
+            self.collect_redirects(compound_cmd)
+            return compound_cmd^
         var cmd = SimpleCommand()
         while not self.at_end():
             var k = self.peek_kind()
@@ -167,15 +366,10 @@ struct Parser(Copyable, Movable):
         return item^
 
     def parse_script(mut self) -> Script:
-        var script = Script()
-        self.skip_semis()
-        while not self.at_end():
-            var item = self.parse_and_or()
-            script.items.append(item^)
-            if self.error.byte_length() > 0:
-                break
-            self.skip_semis()
-        script.error = self.error
+        var script = self.parse_list(List[String]())
+        if self.peek_kind() == TokenKind.RPAREN:
+            self.error = "syntax error near unexpected token ')'"
+            script.error = self.error
         return script^
 
 
@@ -194,6 +388,30 @@ def _parse_redirect(optext: String) -> Redirect:
         return Redirect(0, String("<"), String())
     var rest = slice_str(optext, i, len(b))
     return Redirect(fd, rest, String())
+
+
+def _stop1(a: String) -> List[String]:
+    var out = List[String]()
+    out.append(a)
+    return out^
+
+
+def _stop3(a: String, b: String, c: String) -> List[String]:
+    var out = List[String]()
+    out.append(a)
+    out.append(b)
+    out.append(c)
+    return out^
+
+
+def _wrap_command(var cmd: SimpleCommand) -> Script:
+    var script = Script()
+    var pipe = Pipeline()
+    pipe.commands.append(cmd^)
+    var item = AndOr()
+    item.pipes.append(pipe^)
+    script.items.append(item^)
+    return script^
 
 
 def parse_script(var toks: List[Token]) -> Script:

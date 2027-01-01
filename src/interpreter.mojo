@@ -96,18 +96,32 @@ def _find_arith_end(raw: String, content_start: Int) -> Int:
     return len(b)
 
 
+def _join_params(state: ShellState) -> String:
+    var out = String()
+    for k in range(len(state.params)):
+        if k > 0:
+            out += chr_of(32)
+        out += state.params[k]
+    return out^
+
+
 def _special_var(state: ShellState, c: UInt8) -> Tuple[Bool, String]:
     if c == 63:
         return (True, String(state.last_exit))
     if c == 35:
-        return (True, "0")
+        return (True, String(len(state.params)))
     if c == 36:
         return (True, "1")
     if c == 48:
         return (True, "bash")
-    if c == 64 or c == 42 or c == 45 or c == 33:
+    if c == 64 or c == 42:
+        return (True, _join_params(state))
+    if c == 45 or c == 33:
         return (True, String())
     if is_digit_byte(c):
+        var idx = Int(c) - 48
+        if idx >= 1 and idx <= len(state.params):
+            return (True, state.params[idx - 1])
         return (True, String())
     return (False, String())
 
@@ -165,6 +179,32 @@ def _remove_suffix(value: String, pat: String, longest: Bool) -> String:
                 return slice_str(value, 0, i)
             i -= 1
     return value
+
+
+def _positional(state: ShellState, name: String) -> Tuple[Bool, String]:
+    var idx = parse_int_or(name, 0)
+    if idx == 0:
+        return (True, "bash")
+    if idx >= 1 and idx <= len(state.params):
+        return (True, state.params[idx - 1])
+    return (True, String())
+
+
+def _expand_arith_dollars(mut state: ShellState, expr: String) -> String:
+    """Expand $-constructs inside $((...)) before arithmetic evaluation
+    (bash expands $1/$VAR there; bare names are left for the arith parser)."""
+    var out = String()
+    var b = expr.as_bytes()
+    var i = 0
+    while i < len(b):
+        if b[i] == 36:
+            var ex = _expand_dollar(state, expr, i)
+            out += ex[0]
+            i += ex[1]
+            continue
+        out += chr_of(b[i])
+        i += 1
+    return out^
 
 
 def _expand_braced(mut state: ShellState, inner: String) -> String:
@@ -296,7 +336,8 @@ def _expand_dollar(mut state: ShellState, raw: String, i: Int) -> Tuple[String, 
         if i + 2 < n and b[i + 2] == 40:
             var end = _find_arith_end(raw, i + 3)
             var expr = slice_str(raw, i + 3, end)
-            return (String(eval_arith(expr, state.env)), end + 2 - i)
+            var expanded_expr = _expand_arith_dollars(state, expr)
+            return (String(eval_arith(expanded_expr, state.env)), end + 2 - i)
         var end2 = _find_matching_paren(raw, i + 2)
         var body = slice_str(raw, i + 2, end2)
         var sub = state.copy()
@@ -795,6 +836,44 @@ def _run_builtin(
         return ExecResult(String(), String(), code)
     if name == "set":
         return _builtin_set(state, args)
+    if name == "break" or name == "continue":
+        var levels = 1
+        if len(args) > 0:
+            var parsed = try_parse_int(args[0])
+            if parsed[0]:
+                levels = parsed[1]
+        if state.loop_depth <= 0:
+            return ExecResult(
+                String(),
+                "bash: " + name + ": only meaningful in a for/while/until loop\n",
+                1,
+            )
+        if levels < 1:
+            levels = 1
+        if name == "break":
+            state.break_levels = levels
+        else:
+            state.continue_levels = levels
+        return ok(String())
+    if name == "return":
+        if state.call_depth <= 0:
+            return ExecResult(
+                String(),
+                "bash: return: can only `return' from a function or sourced script\n",
+                1,
+            )
+        var rcode = state.last_exit
+        if len(args) > 0:
+            var parsed2 = try_parse_int(args[0])
+            if not parsed2[0]:
+                return ExecResult(
+                    String(),
+                    "bash: return: " + args[0] + ": numeric argument required\n",
+                    2,
+                )
+            rcode = parsed2[1]
+        state.returning = True
+        return ExecResult(String(), String(), ((rcode % 256) + 256) % 256)
     if name == "eval":
         var joined = String()
         for k in range(len(args)):
@@ -900,6 +979,9 @@ def _is_builtin(name: String) -> Bool:
         or name == "set"
         or name == "eval"
         or name == "printf"
+        or name == "break"
+        or name == "continue"
+        or name == "return"
     )
 
 
@@ -907,9 +989,31 @@ def _expand_error_result(mut state: ShellState) -> Bool:
     return state.expand_error.byte_length() > 0
 
 
+def _exec_compound_simple(
+    mut state: ShellState, cmd: SimpleCommand, stdin: String
+) -> ExecResult:
+    var eff_stdin = stdin
+    for r in cmd.redirects:
+        if r.op == "<":
+            var target = expand_word_nosplit(state, r.target)
+            if _expand_error_result(state):
+                return _fail_expand(state)
+            var pth = normalize_path(state.cwd, target)
+            if not state.fs.is_file(pth):
+                return ExecResult(
+                    String(), "bash: " + target + ": No such file or directory\n", 1
+                )
+            eff_stdin = state.fs.read_file(pth)
+    var result = _exec_compound(state, cmd, eff_stdin)
+    state.last_exit = result.exit_code
+    return _apply_output_redirects(state, cmd, result)
+
+
 def _exec_simple(
     mut state: ShellState, cmd: SimpleCommand, stdin: String
 ) -> ExecResult:
+    if cmd.compound.byte_length() > 0:
+        return _exec_compound_simple(state, cmd, stdin)
     var argv = List[String]()
     # Alias expansion on the raw first word (before other expansion).
     var alias_words = List[String]()
@@ -1019,12 +1123,15 @@ def _dispatch(mut state: ShellState, argv: List[String], stdin: String) -> ExecR
     var name = argv[0]
     # Strip a leading path's directory for builtin lookup (e.g. /bin/echo
     # is external in real bash; keep it simple: exact name only).
+    var fargs = List[String]()
+    for k in range(1, len(argv)):
+        fargs.append(argv[k])
+    var fidx = _find_func(state, name)
+    if fidx >= 0:
+        return _call_function(state, name, fidx, fargs, stdin)
     if _is_builtin(name):
         return _run_builtin(state, argv, stdin)
-    var args = List[String]()
-    for k in range(1, len(argv)):
-        args.append(argv[k])
-    return run_external(state, name, args, stdin)
+    return run_external(state, name, fargs, stdin)
 
 
 def _apply_output_redirects(
@@ -1186,15 +1293,188 @@ def _exec_andor(mut state: ShellState, item: AndOr) -> Tuple[ExecResult, Bool]:
     return (ExecResult(stdout_acc, stderr_acc, code), applies)
 
 
-def exec_script(mut state: ShellState, src: String) -> ExecResult:
-    """Execute a bash script against `state`. Public entry point."""
-    var toks = tokenize(src)
-    var script = parse_script(toks^)
-    if script.error.byte_length() > 0:
-        return ExecResult(String(), "bash: " + script.error + "\n", 2)
+def _find_func(state: ShellState, name: String) -> Int:
+    for k in range(len(state.func_names)):
+        if state.func_names[k] == name:
+            return k
+    return -1
+
+
+def _call_function(
+    mut state: ShellState,
+    name: String,
+    fidx: Int,
+    args: List[String],
+    stdin: String,
+) -> ExecResult:
+    var _ = stdin
+    if state.call_depth >= 100:
+        return ExecResult(String(), "bash: function call depth exceeded (100)\n", 1)
+    var body = state.func_bodies[fidx].copy()
+    var saved_params = state.params.copy()
+    var had_funcname = state.env.has("FUNCNAME")
+    var saved_funcname = state.env.get("FUNCNAME")
+    var saved_returning = state.returning
+    state.params = args.copy()
+    state.env.set("FUNCNAME", name)
+    state.call_depth += 1
+    state.returning = False
+    var result = _exec_script_obj(state, body)
+    state.call_depth -= 1
+    state.returning = saved_returning
+    state.params = saved_params^
+    if had_funcname:
+        state.env.set("FUNCNAME", saved_funcname)
+    else:
+        state.env.remove("FUNCNAME")
+    return result^
+
+
+def _exec_condition(mut state: ShellState, cond: Script) -> ExecResult:
+    var saved = state.in_condition
+    state.in_condition = True
+    var r = _exec_script_obj(state, cond)
+    state.in_condition = saved
+    return r^
+
+
+def _loop_signal(mut state: ShellState) -> Int:
+    """0 none, 1 break here, 2 continue here, 3 propagate break, 4 propagate
+    continue, 5 returning/exiting stop."""
+    if state.returning or state.exiting:
+        return 5
+    if state.break_levels > 1:
+        state.break_levels -= 1
+        return 3
+    if state.break_levels == 1:
+        state.break_levels = 0
+        return 1
+    if state.continue_levels > 1:
+        state.continue_levels -= 1
+        return 4
+    if state.continue_levels == 1:
+        state.continue_levels = 0
+        return 2
+    return 0
+
+
+def _exec_compound(
+    mut state: ShellState, cmd: SimpleCommand, stdin: String
+) -> ExecResult:
+    var _ = stdin
+    if cmd.compound == "if":
+        var cond_r = _exec_condition(state, cmd.cond)
+        if cond_r.exit_code == 0:
+            var br = _exec_script_obj(state, cmd.body)
+            return ExecResult(
+                cond_r.stdout + br.stdout, cond_r.stderr + br.stderr, br.exit_code
+            )
+        if len(cmd.else_body.items) > 0:
+            var er = _exec_script_obj(state, cmd.else_body)
+            return ExecResult(
+                cond_r.stdout + er.stdout, cond_r.stderr + er.stderr, er.exit_code
+            )
+        return ExecResult(cond_r.stdout, cond_r.stderr, 0)
+    if cmd.compound == "for":
+        if not _is_identifier(cmd.var_name):
+            return ExecResult(
+                String(),
+                "bash: `" + cmd.var_name + "': not a valid identifier\n",
+                1,
+            )
+        var words = List[String]()
+        if cmd.has_in:
+            for w in cmd.iter_words:
+                var ex = expand_word(state, w)
+                if _expand_error_result(state):
+                    return _fail_expand(state)
+                for f in ex:
+                    words.append(f)
+        else:
+            for prm in state.params:
+                words.append(prm)
+        var out = String()
+        var err = String()
+        var code = 0
+        var iterations = 0
+        state.loop_depth += 1
+        for val in words:
+            iterations += 1
+            if iterations > 10000:
+                err += "bash: for loop: too many iterations (10000)\n"
+                code = 1
+                break
+            state.env.set(cmd.var_name, val)
+            var br = _exec_script_obj(state, cmd.body)
+            out += br.stdout
+            err += br.stderr
+            code = br.exit_code
+            var sig = _loop_signal(state)
+            if sig == 1 or sig == 3 or sig == 4 or sig == 5:
+                break
+        state.loop_depth -= 1
+        return ExecResult(out, err, code)
+    if cmd.compound == "while" or cmd.compound == "until":
+        var is_until = cmd.compound == "until"
+        var out2 = String()
+        var err2 = String()
+        var code2 = 0
+        var iters = 0
+        state.loop_depth += 1
+        while True:
+            iters += 1
+            if iters > 10000:
+                err2 += "bash: " + cmd.compound + " loop: too many iterations (10000)\n"
+                code2 = 1
+                break
+            var cond_r2 = _exec_condition(state, cmd.cond)
+            out2 += cond_r2.stdout
+            err2 += cond_r2.stderr
+            var stop = (
+                cond_r2.exit_code != 0 if not is_until else cond_r2.exit_code == 0
+            )
+            if stop:
+                break
+            if state.returning or state.exiting:
+                break
+            var br2 = _exec_script_obj(state, cmd.body)
+            out2 += br2.stdout
+            err2 += br2.stderr
+            code2 = br2.exit_code
+            var sig2 = _loop_signal(state)
+            if sig2 == 1 or sig2 == 3 or sig2 == 4 or sig2 == 5:
+                break
+        state.loop_depth -= 1
+        return ExecResult(out2, err2, code2)
+    if cmd.compound == "subshell":
+        var sub = state.copy()
+        var sr = _exec_script_obj(sub, cmd.body)
+        var sub_code = sr.exit_code
+        if sub.break_levels > 0 or sub.continue_levels > 0:
+            sub_code = 0
+        state.fs = sub.fs.copy()
+        state.last_exit = sub_code
+        return ExecResult(sr.stdout, sr.stderr, sub_code)
+    if cmd.compound == "group":
+        return _exec_script_obj(state, cmd.body)
+    if cmd.compound == "funcdef":
+        var existing = _find_func(state, cmd.var_name)
+        if existing >= 0:
+            state.func_bodies[existing] = cmd.body.copy()
+        else:
+            state.func_names.append(cmd.var_name)
+            state.func_bodies.append(cmd.body.copy())
+        return ok(String())
+    return ExecResult(String(), "bash: " + cmd.compound + ": command not found\n", 127)
+
+
+def _exec_script_obj(mut state: ShellState, script: Script) -> ExecResult:
+    """Execute a parsed Script (conditions, loops, function bodies)."""
     var result = ExecResult(String(), String(), 0)
     for item in script.items:
-        if state.exiting:
+        if state.exiting or state.returning:
+            break
+        if state.break_levels > 0 or state.continue_levels > 0:
             break
         var r = _exec_andor(state, item.copy())
         result.stdout += r[0].stdout
@@ -1208,10 +1488,19 @@ def exec_script(mut state: ShellState, src: String) -> ExecResult:
             state.last_exit = 1
             state.exiting = True
             break
-        if state.errexit and r[1] and r[0].exit_code != 0:
+        if state.errexit and not state.in_condition and r[1] and r[0].exit_code != 0:
             state.exiting = True
             break
     return result^
+
+
+def exec_script(mut state: ShellState, src: String) -> ExecResult:
+    """Execute a bash script against `state`. Public entry point."""
+    var toks = tokenize(src)
+    var script = parse_script(toks^)
+    if script.error.byte_length() > 0:
+        return ExecResult(String(), "bash: " + script.error + "\n", 2)
+    return _exec_script_obj(state, script)
 
 
 def exec(mut state: ShellState, src: String) -> ExecResult:

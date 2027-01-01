@@ -18,6 +18,8 @@ struct TokenKind:
     comptime OR_IF = 4
     comptime REDIR = 5
     comptime AMP = 6
+    comptime LPAREN = 7
+    comptime RPAREN = 8
 
 
 @fieldwise_init
@@ -150,6 +152,14 @@ def tokenize(src: String) -> List[Token]:
                 out.append(Token(TokenKind.SEMI, String(";")))
                 i += 1
                 continue
+            if c == 40:
+                out.append(Token(TokenKind.LPAREN, String("(")))
+                i += 1
+                continue
+            if c == 41:
+                out.append(Token(TokenKind.RPAREN, String(")")))
+                i += 1
+                continue
         else:
             if c == 32 or c == 9 or c == 13:
                 _flush(out, word, active)
@@ -162,7 +172,15 @@ def tokenize(src: String) -> List[Token]:
                 out.append(Token(TokenKind.SEMI, String("\n")))
                 i += 1
                 continue
-            if c == 124 or c == 38 or c == 59 or c == 62 or c == 60:
+            if (
+                c == 124
+                or c == 38
+                or c == 59
+                or c == 62
+                or c == 60
+                or c == 40
+                or c == 41
+            ):
                 _flush(out, word, active)
                 active = False
                 continue

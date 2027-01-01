@@ -31,14 +31,22 @@ State (`ShellState`) persists across calls: env vars, cwd, aliases, flags
   `nounset`, assignment prefixes, exit codes (127 unknown command,
   2 syntax error).
 - Builtins: `echo cd pwd export unset alias unalias test [ true false : exit
-  set eval printf`.
+  set eval printf break continue return`.
+- Control flow (mirroring just-bash-py): `if/elif/else`, `for` (incl.
+  no-`in` over positional params), `while`, `until`, command groups
+  `{ ...; }`, subshells `( ... )` (env/cwd isolated, FS shared), function
+  definitions and calls with positional params (`$1`, `$#`, `$@`, `$FUNCNAME`),
+  `return`, and leveled `break`/`continue`. Loop iterations cap at 10000,
+  call depth at 100 (just-bash-py limits).
 - Commands: `ls cat mkdir rm cp mv touch find head tail grep sed awk sort
   uniq wc tr cut` — common flags; unsupported flags fail loudly (exit 2).
 
-Out of scope for now: control flow (`if`/`for`/`while`, functions,
-subshells — they surface as `command not found`), heredocs, arrays, and
-the overlay/read-write FS backends from upstream (`MountableFs` with
-in-memory mounts is included).
+Out of scope for now: `case` statements and C-style `for ((...))` (they
+surface as `command not found`), heredocs, arrays, `local` scoping in
+functions, and the overlay/read-write FS backends from upstream
+(`MountableFs` with in-memory mounts is included). Standard input to
+loops/groups is not threaded to statements inside them (no `read`
+builtin yet).
 
 ## Tests
 
