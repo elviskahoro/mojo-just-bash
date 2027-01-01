@@ -5,7 +5,9 @@ in `Token.text`; expansion happens at execution time in the interpreter,
 mirroring how bash defers it. Operators recognized outside quotes:
 `|` `||` `&&` `;` newline `>` `>>` `<` `>&` `&>` plus fd-prefixed forms
 like `2>`. `$(...)` bodies (nesting- and quote-aware) stay inside the current word.
-"""
+Heredocs: `<<EOF` / `<<-EOF` (optionally quoted delimiter) emit a REDIR
+token followed immediately (in token order) by a HEREDOC token holding
+the raw body; `<<<` is a herestring REDIR."""
 
 from .util import chr_of, is_digit_byte, slice_str
 
@@ -20,6 +22,7 @@ struct TokenKind:
     comptime AMP = 6
     comptime LPAREN = 7
     comptime RPAREN = 8
+    comptime HEREDOC = 9
 
 
 @fieldwise_init
@@ -34,6 +37,55 @@ def _flush(mut out: List[Token], mut word: List[UInt8], active: Bool):
     word = List[UInt8]()
 
 
+def _heredoc_body(src: String, mut i: Int, delim: String, strip: Bool) -> String:
+    var b = src.as_bytes()
+    var n = len(b)
+    var body = String()
+    while i < n:
+        var start = i
+        while i < n and b[i] != 10:
+            i += 1
+        var line = slice_str(src, start, i)
+        var cmp_line = line
+        if strip:
+            var lb = line.as_bytes()
+            var s0 = 0
+            while s0 < len(lb) and lb[s0] == 9:
+                s0 += 1
+            cmp_line = slice_str(line, s0, len(lb))
+        if cmp_line == delim:
+            if i < n:
+                i += 1
+            return body^
+        body += line
+        if i < n:
+            body += chr_of(10)
+            i += 1
+    return body^
+
+
+def _consume_heredocs(
+    mut out: List[Token],
+    src: String,
+    mut i: Int,
+    mut delims: List[String],
+    mut strips: List[Bool],
+    mut idxs: List[Int],
+):
+    if len(delims) == 0:
+        return
+    var bodies = List[String]()
+    for k in range(len(delims)):
+        bodies.append(_heredoc_body(src, i, delims[k].copy(), strips[k]))
+    var k = len(delims) - 1
+    while k >= 0:
+        out.insert(idxs[k] + 1, Token(TokenKind.HEREDOC, bodies[k].copy()))
+        k -= 1
+    delims = List[String]()
+    strips = List[Bool]()
+    idxs = List[Int]()
+
+
 def tokenize(src: String) -> List[Token]:
     var out = List[Token]()
     var b = src.as_bytes()
@@ -46,6 +98,9 @@ def tokenize(src: String) -> List[Token]:
     var depth = 0
     var sub_sq = False
     var sub_dq = False
+    var pending_delims = List[String]()
+    var pending_strips = List[Bool]()
+    var pending_idxs = List[Int]()
     while i < n:
         var c = b[i]
         if depth > 0:
@@ -102,6 +157,9 @@ def tokenize(src: String) -> List[Token]:
             if c == 10:
                 out.append(Token(TokenKind.SEMI, String("\n")))
                 i += 1
+                _consume_heredocs(
+                    out, src, i, pending_delims, pending_strips, pending_idxs
+                )
                 continue
             if c == 35:
                 while i < n and b[i] != 10:
@@ -116,6 +174,66 @@ def tokenize(src: String) -> List[Token]:
                     j += 1
                 if j < n and (b[j] == 62 or b[j] == 60):
                     var fd = slice_str(src, i, j)
+                    if b[j] == 60 and j + 1 < n and b[j + 1] == 60:
+                        if j + 2 < n and b[j + 2] == 60:
+                            out.append(Token(TokenKind.REDIR, fd + "<<<"))
+                            i = j + 3
+                            continue
+                        var k = j + 2
+                        var strip = False
+                        if k < n and b[k] == 45:
+                            strip = True
+                            k += 1
+                        while k < n and (b[k] == 32 or b[k] == 9):
+                            k += 1
+                        var quoted = False
+                        var delim = String()
+                        if k < n and (b[k] == 39 or b[k] == 34):
+                            quoted = True
+                            var q = b[k]
+                            k += 1
+                            var ds = k
+                            while k < n and b[k] != q:
+                                k += 1
+                            delim = slice_str(src, ds, k)
+                            if k < n:
+                                k += 1
+                        else:
+                            var db = List[UInt8]()
+                            while k < n:
+                                var dc = b[k]
+                                if dc == 92 and k + 1 < n:
+                                    quoted = True
+                                    k += 1
+                                    db.append(b[k])
+                                    k += 1
+                                    continue
+                                if (
+                                    dc == 32
+                                    or dc == 9
+                                    or dc == 10
+                                    or dc == 124
+                                    or dc == 38
+                                    or dc == 59
+                                    or dc == 60
+                                    or dc == 62
+                                    or dc == 40
+                                    or dc == 41
+                                ):
+                                    break
+                                db.append(dc)
+                                k += 1
+                            delim = String(unsafe_from_utf8=db)
+                        var optext = fd + ("<<-" if strip else "<<")
+                        if quoted:
+                            optext += chr_of(1)
+                        optext += delim
+                        out.append(Token(TokenKind.REDIR, optext))
+                        pending_delims.append(delim)
+                        pending_strips.append(strip)
+                        pending_idxs.append(len(out) - 1)
+                        i = k
+                        continue
                     if b[j] == 60:
                         out.append(Token(TokenKind.REDIR, fd + "<"))
                         i = j + 1
@@ -171,6 +289,9 @@ def tokenize(src: String) -> List[Token]:
                 active = False
                 out.append(Token(TokenKind.SEMI, String("\n")))
                 i += 1
+                _consume_heredocs(
+                    out, src, i, pending_delims, pending_strips, pending_idxs
+                )
                 continue
             if (
                 c == 124
@@ -209,5 +330,10 @@ def tokenize(src: String) -> List[Token]:
         word.append(c)
         i += 1
     _flush(out, word, active)
+    if len(pending_delims) > 0:
+        var k2 = len(pending_delims) - 1
+        while k2 >= 0:
+            out.insert(pending_idxs[k2] + 1, Token(TokenKind.HEREDOC, String()))
+            k2 -= 1
     _ = chr_of(0)
     return out^

@@ -989,11 +989,63 @@ def _expand_error_result(mut state: ShellState) -> Bool:
     return state.expand_error.byte_length() > 0
 
 
+def _expand_heredoc(mut state: ShellState, body: String) -> String:
+    var out = String()
+    var b = body.as_bytes()
+    var i = 0
+    while i < len(b):
+        var c = b[i]
+        if c == 92 and i + 1 < len(b):
+            var nc = b[i + 1]
+            if nc == 36 or nc == 96 or nc == 92:
+                out += chr_of(nc)
+                i += 2
+                continue
+            if nc == 10:
+                i += 2
+                continue
+        if c == 36:
+            var ex = _expand_dollar(state, body, i)
+            out += ex[0]
+            i += ex[1]
+            continue
+        out += chr_of(c)
+        i += 1
+    return out^
+
+
+def _strip_tab_lines(s: String) -> String:
+    var out = String()
+    var b = s.as_bytes()
+    var i = 0
+    var at_start = True
+    while i < len(b):
+        if at_start and b[i] == 9:
+            i += 1
+            continue
+        at_start = b[i] == 10
+        out += chr_of(b[i])
+        i += 1
+    return out^
+
+
 def _exec_compound_simple(
     mut state: ShellState, cmd: SimpleCommand, stdin: String
 ) -> ExecResult:
     var eff_stdin = stdin
     for r in cmd.redirects:
+        if r.op == "<<" or r.op == "<<-":
+            var content = _expand_heredoc(state, r.body) if r.expand else r.body.copy()
+            if _expand_error_result(state):
+                return _fail_expand(state)
+            eff_stdin = _strip_tab_lines(content) if r.op == "<<-" else content^
+            continue
+        if r.op == "<<<":
+            var hs = expand_word_nosplit(state, r.target)
+            if _expand_error_result(state):
+                return _fail_expand(state)
+            eff_stdin = hs + chr_of(10)
+            continue
         if r.op == "<":
             var target = expand_word_nosplit(state, r.target)
             if _expand_error_result(state):
@@ -1063,6 +1115,20 @@ def _exec_simple(
     # Input redirections.
     var eff_stdin = stdin
     for r in cmd.redirects:
+        if r.op == "<<" or r.op == "<<-":
+            var content2 = _expand_heredoc(state, r.body) if r.expand else r.body.copy()
+            if _expand_error_result(state):
+                _restore_assigns(state, saved_names, saved_had, saved_vals)
+                return _fail_expand(state)
+            eff_stdin = _strip_tab_lines(content2) if r.op == "<<-" else content2^
+            continue
+        if r.op == "<<<":
+            var hs2 = expand_word_nosplit(state, r.target)
+            if _expand_error_result(state):
+                _restore_assigns(state, saved_names, saved_had, saved_vals)
+                return _fail_expand(state)
+            eff_stdin = hs2 + chr_of(10)
+            continue
         if r.op == "<":
             var target = expand_word_nosplit(state, r.target)
             if _expand_error_result(state):
@@ -1147,7 +1213,7 @@ def _apply_output_redirects(
     var both_append = False
     for r0 in cmd.redirects:
         var r = r0.copy()
-        if r.op == "<":
+        if r.op == "<" or r.op == "<<" or r.op == "<<-" or r.op == "<<<":
             continue
         var target = expand_word_nosplit(state, r.target)
         if _expand_error_result(state):

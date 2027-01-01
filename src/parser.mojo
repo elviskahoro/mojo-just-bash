@@ -29,6 +29,8 @@ struct Redirect(Copyable, Movable):
     var fd: Int
     var op: String
     var target: String
+    var body: String
+    var expand: Bool
 
 
 struct SimpleCommand(Copyable, Movable):
@@ -151,6 +153,11 @@ struct Parser(Copyable, Movable):
         while self.peek_kind() == TokenKind.REDIR:
             var optext = self.bump().text
             var red = _parse_redirect(optext)
+            if red.op == "<<" or red.op == "<<-":
+                if self.peek_kind() == TokenKind.HEREDOC:
+                    red.body = self.bump().text
+                cmd.redirects.append(red^)
+                continue
             if self.peek_kind() != TokenKind.WORD:
                 self.error = (
                     "syntax error near unexpected token (missing redirect target)"
@@ -318,6 +325,11 @@ struct Parser(Copyable, Movable):
             elif k == TokenKind.REDIR:
                 var optext = self.bump().text
                 var red = _parse_redirect(optext)
+                if red.op == "<<" or red.op == "<<-":
+                    if self.peek_kind() == TokenKind.HEREDOC:
+                        red.body = self.bump().text
+                    cmd.redirects.append(red^)
+                    continue
                 if self.peek_kind() != TokenKind.WORD:
                     self.error = (
                         "syntax error near unexpected token (missing redirect target)"
@@ -374,9 +386,9 @@ struct Parser(Copyable, Movable):
 
 
 def _parse_redirect(optext: String) -> Redirect:
-    """Lexer redirect text like `>`, `2>>`, `>&`, `&>` -> (fd, op)."""
+    """Lexer redirect text like `>`, `2>>`, `>&`, `<<EOF`, `<<-EOF`."""
     if optext == "&>":
-        return Redirect(-1, String("&>"), String())
+        return Redirect(-1, String("&>"), String(), String(), True)
     var b = optext.as_bytes()
     var i = 0
     while i < len(b) and b[i] >= 48 and b[i] <= 57:
@@ -384,10 +396,27 @@ def _parse_redirect(optext: String) -> Redirect:
     var fd = 1
     if i > 0:
         fd = parse_int_or(slice_str(optext, 0, i), 1)
-    if i < len(b) and b[i] == 60:
-        return Redirect(0, String("<"), String())
     var rest = slice_str(optext, i, len(b))
-    return Redirect(fd, rest, String())
+    var rb = rest.as_bytes()
+    if len(rb) >= 3 and rb[0] == 60 and rb[1] == 60 and rb[2] == 60:
+        return Redirect(fd, String("<<<"), String(), String(), True)
+    if len(rb) >= 3 and rb[0] == 60 and rb[1] == 60 and rb[2] == 45:
+        var delim = _decode_heredoc_delim(slice_str(rest, 3, len(rb)))
+        return Redirect(0, String("<<-"), delim[0], String(), delim[1])
+    if len(rb) >= 2 and rb[0] == 60 and rb[1] == 60:
+        var delim2 = _decode_heredoc_delim(slice_str(rest, 2, len(rb)))
+        return Redirect(0, String("<<"), delim2[0], String(), delim2[1])
+    if i < len(b) and b[i] == 60:
+        return Redirect(0, String("<"), String(), String(), True)
+    return Redirect(fd, rest, String(), String(), True)
+
+
+def _decode_heredoc_delim(s: String) -> Tuple[String, Bool]:
+    """Lexer encodes a quoted delimiter with a leading \\x01 marker."""
+    var b = s.as_bytes()
+    if len(b) > 0 and b[0] == 1:
+        return (slice_str(s, 1, len(b)), False)
+    return (s.copy(), True)
 
 
 def _stop1(a: String) -> List[String]:
