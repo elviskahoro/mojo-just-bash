@@ -223,6 +223,18 @@ struct Parser(Copyable, Movable):
         var cmd = SimpleCommand()
         cmd.compound = "for"
         _ = self.bump()  # for
+        if self.peek_kind() == TokenKind.ARITH:
+            cmd.compound = "cfor"
+            var inner = self.bump().text
+            var parts = _split_semi(inner)
+            for k in range(3):
+                cmd.iter_words.append(parts[k] if k < len(parts) else String())
+            self.skip_semis()
+            _ = self.expect_word("do")
+            cmd.body = self.parse_list(_stop1("done"))^
+            self.skip_semis()
+            _ = self.expect_word("done")
+            return cmd^
         if self.peek_kind() == TokenKind.WORD:
             cmd.var_name = self.bump().text
         else:
@@ -366,6 +378,9 @@ struct Parser(Copyable, Movable):
             compound_cmd = self.parse_while(True)
         elif self.at_word("case"):
             compound_cmd = self.parse_case()
+        elif self.peek_kind() == TokenKind.ARITH:
+            compound_cmd.compound = "arith"
+            compound_cmd.iter_words.append(self.bump().text)
         elif self.at_word("{"):
             compound_cmd = self.parse_group()
         elif self.peek_kind() == TokenKind.WORD and (
@@ -483,6 +498,24 @@ def _decode_heredoc_delim(s: String) -> Tuple[String, Bool]:
     if len(b) > 0 and b[0] == 1:
         return (slice_str(s, 1, len(b)), False)
     return (s.copy(), True)
+
+
+def _split_semi(s: String) -> List[String]:
+    var out = List[String]()
+    var cur = String()
+    var depth = 0
+    for ch in s.as_bytes():
+        if ch == 40:
+            depth += 1
+        elif ch == 41 and depth > 0:
+            depth -= 1
+        if ch == 59 and depth == 0:
+            out.append(cur)
+            cur = String()
+        else:
+            cur += chr_of(ch)
+    out.append(cur)
+    return out^
 
 
 def _stop1(a: String) -> List[String]:

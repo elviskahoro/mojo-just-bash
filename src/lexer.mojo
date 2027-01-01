@@ -24,6 +24,7 @@ struct TokenKind:
     comptime RPAREN = 8
     comptime HEREDOC = 9
     comptime DSLASH = 10
+    comptime ARITH = 11
 
 
 @fieldwise_init
@@ -283,6 +284,26 @@ def tokenize(src: String) -> List[Token]:
                 out.append(Token(TokenKind.SEMI, String(";")))
                 i += 1
                 continue
+            if c == 40 and i + 1 < n and b[i + 1] == 40:
+                var k = i + 2
+                var depth = 0
+                var found = False
+                var end = n
+                while k + 1 < n:
+                    if b[k] == 40:
+                        depth += 1
+                    elif b[k] == 41:
+                        if depth == 0 and b[k + 1] == 41:
+                            end = k
+                            found = True
+                            break
+                        if depth > 0:
+                            depth -= 1
+                    k += 1
+                if found:
+                    out.append(Token(TokenKind.ARITH, slice_str(src, i + 2, end)))
+                    i = end + 2
+                    continue
             if c == 40:
                 out.append(Token(TokenKind.LPAREN, String("(")))
                 i += 1

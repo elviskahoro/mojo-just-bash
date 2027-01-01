@@ -33,7 +33,9 @@ State (`ShellState`) persists across calls: env vars, cwd, aliases, flags
 - Builtins: `echo cd pwd export unset alias unalias test [ true false : exit
   set eval printf break continue return`.
 - Control flow (mirroring just-bash-py): `if/elif/else`, `for` (incl.
-  no-`in` over positional params), `while`, `until`, `case` (with `;;`,
+  no-`in` over positional params), C-style `for ((init; cond; update))`,
+  `((expr))` arithmetic commands (assignments, `++`/`--`, comma, ternary),
+  `while`, `until`, `case` (with `;;`,
   `;&`, `;;&` terminators and glob patterns), command groups
   `{ ...; }`, subshells `( ... )` (env/cwd isolated, FS shared), function
   definitions and calls with positional params (`$1`, `$#`, `$@`, `$FUNCNAME`),
@@ -42,8 +44,7 @@ State (`ShellState`) persists across calls: env vars, cwd, aliases, flags
 - Commands: `ls cat mkdir rm cp mv touch find head tail grep sed awk sort
   uniq wc tr cut` — common flags; unsupported flags fail loudly (exit 2).
 
-Out of scope for now: C-style `for ((...))` and `((expr))` commands (they
-surface as `command not found`), arrays, `local` scoping in
+Out of scope for now: arrays, `local` scoping in
 functions, and the overlay/read-write FS backends from upstream
 (`MountableFs` with in-memory mounts is included). Standard input to
 loops/groups is not threaded to statements inside them (no `read`

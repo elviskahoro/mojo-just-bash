@@ -299,6 +299,62 @@ struct ArithParser(Copyable, Movable):
             self.pos += 1
 
     def parse_expr(mut self) -> Int:
+        var v = self.parse_assign()
+        while True:
+            self.skip_ws()
+            if self.peek() == 44:
+                self.pos += 1
+                v = self.parse_assign()
+            else:
+                return v
+
+    def parse_assign(mut self) -> Int:
+        var saved = self.pos
+        self.skip_ws()
+        if is_name_start(self.peek()):
+            var start = self.pos
+            while self.pos < len(self.b) and is_name_char(self.b[self.pos]):
+                self.pos += 1
+            var name = slice_str(self.src, start, self.pos)
+            self.skip_ws()
+            var op = String()
+            var c = self.peek()
+            var nxt: UInt8 = self.b[self.pos + 1] if self.pos + 1 < len(self.b) else 0
+            if c == 61 and nxt != 61:
+                op = "="
+            elif (c == 43 or c == 45 or c == 42 or c == 47 or c == 37) and nxt == 61:
+                op = chr_of(c) + "="
+            if op.byte_length() > 0:
+                self.pos += op.byte_length()
+                var rhs = self.parse_assign()
+                var cur = parse_int_or(self.env.get(name), 0)
+                var newv = rhs
+                if op == "+=":
+                    newv = cur + rhs
+                elif op == "-=":
+                    newv = cur - rhs
+                elif op == "*=":
+                    newv = cur * rhs
+                elif op == "/=":
+                    newv = cur // rhs if rhs != 0 else 0
+                elif op == "%=":
+                    newv = cur % rhs if rhs != 0 else 0
+                self.env.set(name, String(newv))
+                return newv
+            self.pos = saved
+        var v = self.parse_cmp()
+        self.skip_ws()
+        if self.peek() == 63:
+            self.pos += 1
+            var tv = self.parse_expr()
+            self.skip_ws()
+            if self.peek() == 58:
+                self.pos += 1
+            var fv = self.parse_assign()
+            return tv if v != 0 else fv
+        return v
+
+    def parse_cmp(mut self) -> Int:
         var lhs = self.parse_add()
         while True:
             self.skip_ws()
@@ -394,6 +450,23 @@ struct ArithParser(Copyable, Movable):
     def parse_unary(mut self) -> Int:
         self.skip_ws()
         var c = self.peek()
+        if (
+            (c == 43 or c == 45)
+            and self.pos + 1 < len(self.b)
+            and self.b[self.pos + 1] == c
+        ):
+            var delta = 1 if c == 43 else -1
+            self.pos += 2
+            self.skip_ws()
+            if is_name_start(self.peek()):
+                var start2 = self.pos
+                while self.pos < len(self.b) and is_name_char(self.b[self.pos]):
+                    self.pos += 1
+                var nm = slice_str(self.src, start2, self.pos)
+                var nv = parse_int_or(self.env.get(nm), 0) + delta
+                self.env.set(nm, String(nv))
+                return nv
+            return self.parse_atom()
         if c == 45:
             self.pos += 1
             return -self.parse_unary()
@@ -426,7 +499,24 @@ struct ArithParser(Copyable, Movable):
             while self.pos < len(self.b) and is_name_char(self.b[self.pos]):
                 self.pos += 1
             var name = slice_str(self.src, start, self.pos)
-            return parse_int_or(self.env.get(name), 0)
+            var cur2 = parse_int_or(self.env.get(name), 0)
+            if (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 43
+                and self.b[self.pos + 1] == 43
+            ):
+                self.pos += 2
+                self.env.set(name, String(cur2 + 1))
+                return cur2
+            if (
+                self.pos + 1 < len(self.b)
+                and self.b[self.pos] == 45
+                and self.b[self.pos + 1] == 45
+            ):
+                self.pos += 2
+                self.env.set(name, String(cur2 - 1))
+                return cur2
+            return cur2
         if self.pos < len(self.b):
             self.pos += 1
         return 0
@@ -435,3 +525,12 @@ struct ArithParser(Copyable, Movable):
 def eval_arith(expr: String, env: StrMap) -> Int:
     var p = ArithParser(expr, env)
     return p.parse_expr()
+
+
+def eval_arith_inplace(expr: String, mut env: StrMap) -> Int:
+    """Evaluate with assignments written back into `env` (for ((...)))."""
+    var p = ArithParser(expr, env)
+    var v = p.parse_expr()
+    for k in range(p.env.size()):
+        env.set(p.env.keys[k].copy(), p.env.vals[k].copy())
+    return v

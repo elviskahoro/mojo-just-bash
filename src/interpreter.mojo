@@ -16,6 +16,7 @@ from .types import ExecResult, ShellState, ok
 from .util import (
     chr_of,
     eval_arith,
+    eval_arith_inplace,
     is_digit_byte,
     is_name_char,
     is_name_start,
@@ -337,7 +338,7 @@ def _expand_dollar(mut state: ShellState, raw: String, i: Int) -> Tuple[String, 
             var end = _find_arith_end(raw, i + 3)
             var expr = slice_str(raw, i + 3, end)
             var expanded_expr = _expand_arith_dollars(state, expr)
-            return (String(eval_arith(expanded_expr, state.env)), end + 2 - i)
+            return (String(eval_arith_inplace(expanded_expr, state.env)), end + 2 - i)
         var end2 = _find_matching_paren(raw, i + 2)
         var body = slice_str(raw, i + 2, end2)
         var sub = state.copy()
@@ -1437,6 +1438,13 @@ def _loop_signal(mut state: ShellState) -> Int:
     return 0
 
 
+def _eval_arith_str(mut state: ShellState, expr: String) -> Int:
+    var expanded = _expand_arith_dollars(state, expr)
+    if _expand_error_result(state):
+        return 0
+    return eval_arith_inplace(expanded, state.env)
+
+
 def _exec_compound(
     mut state: ShellState, cmd: SimpleCommand, stdin: String
 ) -> ExecResult:
@@ -1493,6 +1501,55 @@ def _exec_compound(
                 break
         state.loop_depth -= 1
         return ExecResult(out, err, code)
+    if cmd.compound == "arith":
+        var v = _eval_arith_str(state, cmd.iter_words[0])
+        if _expand_error_result(state):
+            return _fail_expand(state)
+        return ExecResult(String(), String(), 0 if v != 0 else 1)
+    if cmd.compound == "cfor":
+        var init_e = cmd.iter_words[0] if len(cmd.iter_words) > 0 else String()
+        var cond_e = cmd.iter_words[1] if len(cmd.iter_words) > 1 else String()
+        var upd_e = cmd.iter_words[2] if len(cmd.iter_words) > 2 else String()
+        if trim(init_e).byte_length() > 0:
+            _ = _eval_arith_str(state, init_e)
+            if _expand_error_result(state):
+                return _fail_expand(state)
+        var o3 = String()
+        var e3 = String()
+        var code3 = 0
+        var it3 = 0
+        state.loop_depth += 1
+        while True:
+            it3 += 1
+            if it3 > 10000:
+                e3 += "bash: for loop: too many iterations (10000)\n"
+                code3 = 1
+                break
+            if trim(cond_e).byte_length() > 0:
+                var cv = _eval_arith_str(state, cond_e)
+                if _expand_error_result(state):
+                    var f3 = _fail_expand(state)
+                    e3 += f3.stderr
+                    code3 = 1
+                    break
+                if cv == 0:
+                    break
+            var br4 = _exec_script_obj(state, cmd.body)
+            o3 += br4.stdout
+            e3 += br4.stderr
+            code3 = br4.exit_code
+            var sig3 = _loop_signal(state)
+            if sig3 == 1 or sig3 == 3 or sig3 == 5:
+                break
+            if trim(upd_e).byte_length() > 0:
+                _ = _eval_arith_str(state, upd_e)
+                if _expand_error_result(state):
+                    var f4 = _fail_expand(state)
+                    e3 += f4.stderr
+                    code3 = 1
+                    break
+        state.loop_depth -= 1
+        return ExecResult(o3, e3, code3)
     if cmd.compound == "while" or cmd.compound == "until":
         var is_until = cmd.compound == "until"
         var out2 = String()
